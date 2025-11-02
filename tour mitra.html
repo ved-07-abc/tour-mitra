@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TOUR MITRA - Tourism Management System</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Load Lucide Icons for professional icons -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        /* Custom Theme Configuration */
+        :root {
+            --primary: #1D4ED8; /* Deep Indigo Blue */
+            --accent: #F59E0B;  /* Saffron Amber */
+            --bg-light: #F9FAFB;
+        }
+
+        /* Applying the 'Inter' font and base styles */
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-light);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* Utility classes for the theme */
+        .btn-primary {
+            background-color: var(--primary);
+            color: white;
+            transition: background-color 0.2s;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+        }
+        .btn-primary:hover {
+            background-color: #1E40AF; /* Darker Indigo */
+        }
+        .text-accent {
+            color: var(--accent);
+        }
+        .bg-primary {
+            background-color: var(--primary);
+        }
+        .card {
+            background-color: white;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1);
+        }
+        .nav-item.active {
+            border-bottom: 2px solid var(--accent);
+            color: var(--accent);
+        }
+
+        /* Page specific styling for responsiveness */
+        .page-content {
+            flex-grow: 1;
+            padding: 20px;
+        }
+
+        /* Styling for the AI chat window */
+        #ai-response {
+            height: 60vh;
+            overflow-y: auto;
+            scroll-behavior: smooth;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Firebase SDK Imports and Setup -->
+    <script type="module">
+        // Global variables for Firebase access (provided by the environment)
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, addDoc, serverTimestamp, setLogLevel, orderBy } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+        // Initialize Firebase
+        let app, db, auth;
+        let userId = 'anon-' + crypto.randomUUID(); // Default to anonymous ID
+
+        if (firebaseConfig) {
+            app = initializeApp(firebaseConfig);
+            db = getFirestore(app);
+            auth = getAuth(app);
+            setLogLevel('debug'); // Enable debug logging for Firestore
+
+            // Handle Authentication and set up initial user state
+            async function setupAuth() {
+                try {
+                    if (initialAuthToken) {
+                        await signInWithCustomToken(auth, initialAuthToken);
+                        console.log("Signed in with custom token.");
+                    } else {
+                        await signInAnonymously(auth);
+                        console.log("Signed in anonymously.");
+                    }
+                } catch (error) {
+                    console.error("Firebase Auth Error:", error);
+                }
+            }
+
+            onAuthStateChanged(auth, (user) => {
+                if (user) {
+                    userId = user.uid;
+                    console.log(`User authenticated. UID: ${userId}`);
+                    // After successful authentication, ensure the user record exists and then show the dashboard.
+                    setDoc(doc(db, `artifacts/${appId}/users/${userId}/profile`, "data"), {
+                        lastLogin: serverTimestamp(),
+                        userName: `Traveler ${userId.substring(0, 5)}`
+                    }, { merge: true }).then(() => {
+                        console.log("User profile updated.");
+                        // Only show the main content if we are not already on the login page (or on the main page after a successful sign-in attempt)
+                        if (document.getElementById('login-page').classList.contains('hidden')) {
+                             showPage('dashboard-page');
+                        }
+                    }).catch(err => console.error("Error setting user profile:", err));
+
+                    // Initialize listeners for dynamic pages (e.g., Community)
+                    initCommunityListener();
+
+                } else {
+                    console.log("User logged out or not authenticated. Showing login.");
+                    showPage('login-page');
+                }
+            });
+
+            setupAuth();
+        } else {
+            console.error("Firebase config not available. Running in mock mode.");
+        }
+
+
+        // --- State Management and Navigation ---
+        window.showPage = (pageId, stateKey = null) => {
+            document.querySelectorAll('.page').forEach(page => {
+                page.classList.add('hidden');
+            });
+            document.getElementById(pageId).classList.remove('hidden');
+
+            // Update Header/Footer visibility
+            const isLoginPage = pageId === 'login-page';
+            document.getElementById('main-header').classList.toggle('hidden', isLoginPage);
+            document.getElementById('main-footer').classList.toggle('hidden', isLoginPage);
+
+            // Handle specific page setups
+            if (pageId === 'state-detail-page' && stateKey) {
+                renderStateDetails(stateKey);
+            }
+            if (pageId === 'solo-community-page') {
+                // Initial render of posts (listener handles updates)
+                renderCommunityPosts(window.communityPostsData);
+            }
+            // This line now correctly targets the div with id="ai-response"
+            if (pageId !== 'ai-assistant-page') {
+                const responseDiv = document.getElementById('ai-response');
+                if(responseDiv) {
+                    responseDiv.innerHTML = ''; // Clear chat when leaving
+                }
+            }
+
+            // Update active navigation link
+            document.querySelectorAll('.nav-item').forEach(item => {
+                item.classList.remove('active');
+            });
+            const activeLink = document.querySelector(`.nav-item[data-page-id="${pageId}"]`);
+            if (activeLink) {
+                activeLink.classList.add('active');
+            }
+        };
+
+        // --- Data Mockup (All 28 States and 8 UTs) ---
+        window.indianStates = {
+            // --- 28 STATES ---
+            'raj': { name: 'Rajasthan', capital: 'Jaipur', description: 'The land of Kings, famous for its majestic forts, palaces, and vibrant culture.',
+                famousPlaces: [
+                    { name: 'Jaipur (Pink City)', detail: 'Home to Amber Fort, Hawa Mahal, and City Palace.' },
+                    { name: 'Udaipur (City of Lakes)', detail: 'Known for its beautiful lake Pichola and Lake Palace.' },
+                    { name: 'Jaisalmer (Golden City)', detail: 'Famous for Jaisalmer Fort and Thar Desert safaris.' }
+                ]},
+            'goa': { name: 'Goa', capital: 'Panaji', description: 'Known for its beautiful beaches, Portuguese heritage, and vibrant nightlife.',
+                famousPlaces: [
+                    { name: 'Baga Beach', detail: 'The most popular beach, known for shacks and water sports.' },
+                    { name: 'Dudhsagar Falls', detail: 'Spectacular four-tiered waterfall.' },
+                    { name: 'Old Goa', detail: 'Home to historical churches and cathedrals.' }
+                ]},
+            'ker': { name: 'Kerala', capital: 'Thiruvananthapuram', description: 'God\'s Own Country, famous for its backwaters, beaches, and spice plantations.',
+                famousPlaces: [
+                    { name: 'Alleppey Backwaters', detail: 'Houseboat cruises along the network of canals and lakes.' },
+                    { name: 'Munnar', detail: 'Famous for vast tea plantations and scenic beauty.' },
+                    { name: 'Kovalam Beach', detail: 'A crescent-shaped beach town.' }
+                ]},
+            'mah': { name: 'Maharashtra', capital: 'Mumbai', description: 'The gateway to India, blending cosmopolitan life with historical sites like Ajanta and Ellora.',
+                famousPlaces: [
+                    { name: 'Mumbai', detail: 'Financial capital, known for the Gateway of India and Bollywood.' },
+                    { name: 'Pune', detail: 'Cultural capital of Maharashtra with historic forts.' },
+                    { name: 'Ajanta and Ellora Caves', detail: 'UNESCO World Heritage sites with ancient rock-cut art.' }
+                ]},
+            'tn': { name: 'Tamil Nadu', capital: 'Chennai', description: 'Land of Dravidian architecture, ancient temples, and beautiful coastlines.',
+                famousPlaces: [
+                    { name: 'Madurai Meenakshi Temple', detail: 'Iconic temple with towering gopurams.' },
+                    { name: 'Kanyakumari', detail: 'Southernmost tip of mainland India, known for Vivekananda Rock Memorial.' },
+                    { name: 'Ooty (Udhagamandalam)', detail: 'Popular hill station in the Nilgiri Hills.' }
+                ]},
+            'up': { name: 'Uttar Pradesh', capital: 'Lucknow', description: 'Heart of the country, home to historical wonders and spiritual centers.',
+                famousPlaces: [
+                    { name: 'Taj Mahal, Agra', detail: 'The iconic white marble mausoleum, a UNESCO World Heritage site.' },
+                    { name: 'Varanasi', detail: 'Spiritual capital of India, famous for its ghats on the River Ganga.' },
+                    { name: 'Lucknow', detail: 'City of Nawabs, known for its refined etiquette and architecture.' }
+                ]},
+            'guj': { name: 'Gujarat', capital: 'Gandhinagar', description: 'Known for its rich business heritage, ancient caves, and the home of the Asiatic Lion.',
+                famousPlaces: [
+                    { name: 'Great Rann of Kutch', detail: 'Vast white salt desert, especially stunning during the Rann Utsav festival.' },
+                    { name: 'Statue of Unity', detail: 'World\'s tallest statue, dedicated to Sardar Vallabhbhai Patel.' },
+                    { name: 'Gir National Park', detail: 'The only place where Asiatic Lions can be found in the wild.' }
+                ]},
+            'wb': { name: 'West Bengal', capital: 'Kolkata', description: 'A land of literary giants, revolutionary history, and vibrant festivals like Durga Puja.',
+                famousPlaces: [
+                    { name: 'Kolkata (City of Joy)', detail: 'Famous for Howrah Bridge, Victoria Memorial, and rich culinary scene.' },
+                    { name: 'Darjeeling', detail: 'Known for tea plantations and views of Kanchenjunga.' },
+                    { name: 'Sunderbans National Park', detail: 'Mangrove area famous for the Royal Bengal Tiger.' }
+                ]},
+            'mp': { name: 'Madhya Pradesh', capital: 'Bhopal', description: 'The heart of India, known for its rich wildlife, ancient temples, and historical monuments.',
+                famousPlaces: [
+                    { name: 'Khajuraho Group of Monuments', detail: 'UNESCO World Heritage site famous for its intricate temple carvings.' },
+                    { name: 'Bhimbetka Rock Shelters', detail: 'Prehistoric rock art sites.' },
+                    { name: 'Kanha National Park', detail: 'Major tiger reserve and inspiration for "The Jungle Book."' }
+                ]},
+            'hp': { name: 'Himachal Pradesh', capital: 'Shimla', description: 'A paradise in the Himalayas, famous for its stunning hill stations, valleys, and adventure sports.',
+                famousPlaces: [
+                    { name: 'Manali', detail: 'Gateway to the Solang Valley and Rohtang Pass.' },
+                    { name: 'Dharamshala & McLeod Ganj', detail: 'Home of the Dalai Lama and Tibetan culture.' },
+                    { name: 'Shimla', detail: 'Colonial-era hill station and state capital.' }
+                ]},
+            'kar': { name: 'Karnataka', capital: 'Bengaluru', description: 'A blend of modern technology, ancient ruins, and stunning natural landscapes from coast to mountains.',
+                famousPlaces: [
+                    { name: 'Hampi', detail: 'Ruins of the Vijayanagara Empire, a UNESCO World Heritage Site.' },
+                    { name: 'Mysore Palace', detail: 'Second most visited monument in India after the Taj Mahal.' },
+                    { name: 'Bengaluru (Bangalore)', detail: 'India\'s "Silicon Valley," known for its parks and nightlife.' }
+                ]},
+            'asm': { name: 'Assam', capital: 'Dispur', description: 'The gateway to Northeast India, famous for its tea plantations, rich biodiversity, and mighty Brahmaputra river.',
+                famousPlaces: [
+                    { name: 'Kaziranga National Park', detail: 'Home to two-thirds of the world\'s great one-horned rhinoceroses.' },
+                    { name: 'Majuli Island', detail: 'The world\'s largest river island and a cultural hub.' },
+                    { name: 'Kamakhya Temple', detail: 'Ancient and revered Hindu temple in Guwahati.' }
+                ]},
+            'ap': { name: 'Andhra Pradesh', capital: 'Amaravati', description: 'Known for its pilgrimage sites, beautiful beaches, and spicy cuisine.',
+                famousPlaces: [
+                    { name: 'Tirupati Temple', detail: 'One of the world\'s most famous Hindu temples.' },
+                    { name: 'Visakhapatnam (Vizag)', detail: 'Coastal city known for its beaches and submarine museum.' },
+                    { name: 'Belum Caves', detail: 'Second largest cave system in the Indian subcontinent.' }
+                ]},
+            'bih': { name: 'Bihar', capital: 'Patna', description: 'The land of enlightenment, holding immense historical and spiritual significance.',
+                famousPlaces: [
+                    { name: 'Bodh Gaya', detail: 'The place where Gautama Buddha attained enlightenment.' },
+                    { name: 'Nalanda', detail: 'Ruins of the ancient Mahavihara, a Buddhist monastic university.' },
+                    { name: 'Patna Sahib', detail: 'Birthplace of Guru Gobind Singh, the tenth Sikh Guru.' }
+                ]},
+            'odisha': { name: 'Odisha', capital: 'Bhubaneswar', description: 'Famed for its stunning temples, golden beaches, and tribal culture.',
+                famousPlaces: [
+                    { name: 'Konark Sun Temple', detail: 'A 13th-century UNESCO World Heritage Site temple shaped like a giant chariot.' },
+                    { name: 'Puri', detail: 'Home to the famous Jagannath Temple.' },
+                    { name: 'Chilika Lake', detail: 'Largest coastal lagoon in India and major wintering ground for migratory birds.' }
+                ]},
+            'pun': { name: 'Punjab', capital: 'Chandigarh', description: 'The land of five rivers, renowned for its strong, vibrant culture, agriculture, and hospitality.',
+                famousPlaces: [
+                    { name: 'Golden Temple (Harmandir Sahib), Amritsar', detail: 'The holiest shrine of Sikhism.' },
+                    { name: 'Wagah Border', detail: 'Famous for the retreat ceremony between India and Pakistan.' },
+                    { name: 'Jallianwala Bagh', detail: 'Historic garden site near the Golden Temple.' }
+                ]},
+            'har': { name: 'Haryana', capital: 'Chandigarh', description: 'A state rich in history, folklore, and mythology, bordering the nation\'s capital.',
+                famousPlaces: [
+                    { name: 'Kurukshetra', detail: 'The legendary battleground of the Mahabharata.' },
+                    { name: 'Sultanpur National Park', detail: 'Important bird sanctuary for migratory species.' },
+                    { name: 'Badkhal Lake', detail: 'Natural lake offering scenic views and relaxation.' }
+                ]},
+            'arn': { name: 'Arunachal Pradesh', capital: 'Itanagar', description: 'The land of the dawn-lit mountains, offering serene monasteries and breathtaking views in the eastern Himalayas.',
+                famousPlaces: [{ name: 'Tawang Monastery', detail: 'India\'s largest monastery.' }, { name: 'Ziro Valley', detail: 'Famous for the Apatani tribe.' }]},
+            'chg': { name: 'Chhattisgarh', capital: 'Raipur', description: 'Known for its temples, waterfalls, and rich tribal heritage.',
+                famousPlaces: [{ name: 'Chitrakoot Falls', detail: 'The "Niagara Falls of India".' }, { name: 'Bastar', detail: 'Center for tribal art and culture.' }]},
+            'jhr': { name: 'Jharkhand', capital: 'Ranchi', description: 'Land of forests, known for its mineral wealth and beautiful natural scenery.',
+                famousPlaces: [{ name: 'Betla National Park', detail: 'Famous for tigers and elephants.' }, { name: 'Hundru Falls', detail: 'Stunning waterfall near Ranchi.' }]},
+            'man': { name: 'Manipur', capital: 'Imphal', description: 'Jewel of India, known for its classical dance, scenic beauty, and Loktak Lake.',
+                famousPlaces: [{ name: 'Loktak Lake', detail: 'The only floating lake in the world.' }, { name: 'Keibul Lamjao National Park', detail: 'Home of the Sangai deer.' }]},
+            'meg': { name: 'Meghalaya', capital: 'Shillong', description: 'Abode of clouds, famous for being the wettest place on Earth and its living root bridges.',
+                famousPlaces: [{ name: 'Cherrapunji', detail: 'Known for heavy rainfall and waterfalls.' }, { name: 'Dawki River', detail: 'Famous for its crystal clear water.' }]},
+            'miz': { name: 'Mizoram', capital: 'Aizawl', description: 'The land of the hill people, known for its dramatic landscape and vibrant culture.',
+                famousPlaces: [{ name: 'Aizawl', detail: 'The beautiful hilly capital city.' }, { name: 'Phawngpui Peak (Blue Mountain)', detail: 'Highest peak in Mizoram.' }]},
+            'nag': { name: 'Nagaland', capital: 'Kohima', description: 'Famous for its unique tribal culture, festivals, and the Hornbill Festival.',
+                famousPlaces: [{ name: 'Kohima', detail: 'Historical site of the Battle of Kohima.' }, { name: 'Dzukou Valley', detail: 'A beautiful valley bordering Manipur.' }]},
+            'sik': { name: 'Sikkim', capital: 'Gangtok', description: 'Home to the third-highest mountain in the world, Kanchenjunga, known for its Buddhist monasteries and stunning trekking routes.',
+                famousPlaces: [{ name: 'Gangtok', detail: 'The charming capital city.' }, { name: 'Tsomgo Lake', detail: 'High-altitude scenic lake.' }]},
+            'tel': { name: 'Telangana', capital: 'Hyderabad', description: 'The youngest state of India, famous for the Charminar and a unique culinary heritage.',
+                famousPlaces: [{ name: 'Charminar, Hyderabad', detail: 'Iconic mosque and monument.' }, { name: 'Golconda Fort', detail: 'Famous historical fortress.' }]},
+            'tri': { name: 'Tripura', capital: 'Agartala', description: 'Known for its beautiful palaces, rich tribal culture, and ancient sculptures.',
+                famousPlaces: [{ name: 'Ujjayanta Palace', detail: 'Former royal palace now a state museum.' }, { name: 'Neermahal', detail: 'Water palace in Rudrasagar Lake.' }]},
+            'utt': { name: 'Uttarakhand', capital: 'Dehradun', description: 'Devbhoomi (Land of Gods), famous for its Himalayan peaks, spiritual pilgrimage sites, and nature parks.',
+                famousPlaces: [{ name: 'Rishikesh & Haridwar', detail: 'Global centers for Yoga and pilgrimage.' }, { name: 'Nainital', detail: 'Famous hill station built around a lake.' }]},
+            
+            // --- 8 UNION TERRITORIES (UTs) ---
+            'del': { name: 'Delhi (UT)', capital: 'New Delhi', description: 'The national capital territory, a seamless blend of historical Old Delhi and modern New Delhi.',
+                famousPlaces: [
+                    { name: 'Red Fort & India Gate', detail: 'Historical symbols of Indian sovereignty and sacrifice.' },
+                    { name: 'Qutub Minar', detail: 'A UNESCO World Heritage Site with a towering minaret.' }
+                ]},
+            'lad': { name: 'Ladakh (UT)', capital: 'Leh', description: 'A high-altitude desert known for its stark beauty, Buddhist monasteries, and adventurous mountain passes.',
+                famousPlaces: [
+                    { name: 'Pangong Lake', detail: 'Famous for its changing colors and appearance in films.' },
+                    { name: 'Nubra Valley', detail: 'High-altitude desert valley, home to double-humped camels.' }
+                ]},
+            'jandk': { name: 'Jammu & Kashmir (UT)', capital: 'Srinagar', description: 'Known as the "Heaven on Earth," famous for its Mughal gardens, houseboats, and snow-capped peaks.',
+                famousPlaces: [
+                    { name: 'Srinagar', detail: 'The Summer Capital, known for Dal Lake and Shikara rides.' },
+                    { name: 'Gulmarg', detail: 'Popular skiing destination and the world\'s second-highest operating cable car.' }
+                ]},
+            'ani': { name: 'Andaman and Nicobar Islands (UT)', capital: 'Port Blair', description: 'Tropical paradise known for pristine white beaches, coral reefs, and historical landmarks.',
+                famousPlaces: [
+                    { name: 'Havelock Island (Swaraj Dweep)', detail: 'Home to the famous Radhanagar Beach.' },
+                    { name: 'Cellular Jail, Port Blair', detail: 'A colonial prison famous for the history of the Indian independence movement.' }
+                ]},
+            'chd': { name: 'Chandigarh (UT)', capital: 'Chandigarh', description: 'The planned city and capital of both Punjab and Haryana, famous for its architecture and gardens.',
+                famousPlaces: [{ name: 'Rock Garden', detail: 'Sculptures made of industrial and home waste.' }, { name: 'Sukhna Lake', detail: 'A beautiful man-made reservoir.' }]},
+            'dnd': { name: 'Dadra and Nagar Haveli and Daman and Diu (UT)', capital: 'Daman', description: 'Former Portuguese colonies known for their history, serene beaches, and colonial architecture.',
+                famousPlaces: [{ name: 'Daman Fort', detail: 'Impressive historical structure.' }, { name: 'Diu Fort', detail: 'A grand coastal fortress.' }]},
+            'lak': { name: 'Lakshadweep (UT)', capital: 'Kavaratti', description: 'A group of beautiful coral islands offering untouched natural beauty and water sports.',
+                famousPlaces: [{ name: 'Kavaratti Island', detail: 'Capital with beautiful lagoons.' }, { name: 'Agatti Island', detail: 'Famous for its airport and clean water.' }]},
+            'pud': { name: 'Puducherry (UT)', capital: 'Puducherry', description: 'The former French colony known for its colorful streets, colonial villas, and Aurobindo Ashram.',
+                famousPlaces: [{ name: 'Promenade Beach', detail: 'Famous seaside walkway.' }, { name: 'Auroville', detail: 'Experimental township and spiritual community.' }]}
+        };
+        window.communityPostsData = [];
+
+        // --- Firestore Realtime Listeners and Renderers ---
+
+        function initCommunityListener() {
+            if (!db) return;
+            const communityRef = collection(db, `artifacts/${appId}/public/data/community_posts`);
+            const q = query(communityRef, orderBy("timestamp", "desc")); // Get latest posts first
+
+            onSnapshot(q, (snapshot) => {
+                window.communityPostsData = [];
+                snapshot.forEach((doc) => {
+                    window.communityPostsData.push({ id: doc.id, ...doc.data() });
+                });
+                // Re-render only if the community page is currently visible
+                if (document.getElementById('solo-community-page').classList.contains('hidden') === false) {
+                    renderCommunityPosts(window.communityPostsData);
+                }
+            }, (error) => {
+                console.error("Error fetching community posts:", error);
+            });
+        }
+
+        function renderCommunityPosts(posts) {
+            const postsContainer = document.getElementById('community-posts-container');
+            postsContainer.innerHTML = ''; // Clear existing posts
+
+            if (posts.length === 0) {
+                postsContainer.innerHTML = '<p class="text-gray-500 text-center py-8">No posts yet. Be the first to share your solo adventure!</p>';
+                return;
+            }
+
+            posts.forEach(post => {
+                const postElement = document.createElement('div');
+                postElement.className = 'card p-4 rounded-xl mb-4 border-l-4 border-accent';
+                const date = post.timestamp?.toDate ? new Date(post.timestamp.toDate()).toLocaleString() : 'Just now';
+
+                postElement.innerHTML = `
+                    <div class="flex items-center mb-2">
+                        <div class="text-lg font-semibold text-primary">${post.title || 'Untitled Post'}</div>
+                        <div class="ml-auto text-xs text-gray-500">${date}</div>
+                    </div>
+                    <p class="text-sm text-gray-700 mb-2">${post.content}</p>
+                    <p class="text-xs font-medium text-gray-600">Posted by: ${post.authorName} (ID: ${post.authorId.substring(0, 8)}...)</p>
+                `;
+                postsContainer.appendChild(postElement);
+            });
+        }
+
+        window.submitPost = async (event) => {
+            event.preventDefault();
+            const title = document.getElementById('post-title').value.trim();
+            const content = document.getElementById('post-content').value.trim();
+
+            if (!db || !auth.currentUser || !title || !content) {
+                // Using console.error instead of alert
+                console.error("Validation Error: Please fill in both title and content.");
+                return;
+            }
+
+            try {
+                await addDoc(collection(db, `artifacts/${appId}/public/data/community_posts`), {
+                    title: title,
+                    content: content,
+                    authorId: auth.currentUser.uid,
+                    authorName: `Traveler ${auth.currentUser.uid.substring(0, 5)}`,
+                    timestamp: serverTimestamp()
+                });
+
+                document.getElementById('post-title').value = '';
+                document.getElementById('post-content').value = '';
+                console.log("Post submitted successfully!");
+
+            } catch (error) {
+                console.error("Error adding document: ", error);
+            }
+        };
+        
+        // Function to handle search input
+        window.searchStates = () => {
+            const searchTerm = document.getElementById('state-search-input').value.toLowerCase();
+            window.renderStateCards(searchTerm);
+        };
+
+        // --- Core Application Functions ---
+        
+        // Updated to accept search term for filtering
+        window.renderStateCards = (searchTerm = '') => {
+            const container = document.getElementById('states-container');
+            container.innerHTML = '';
+
+            // Filter logic: Check state name or description against the search term
+            const filteredKeys = Object.keys(window.indianStates).filter(key => {
+                const state = window.indianStates[key];
+                const name = state.name.toLowerCase();
+                const description = state.description.toLowerCase();
+                return name.includes(searchTerm) || description.includes(searchTerm);
+            });
+            
+            if (filteredKeys.length === 0) {
+                 container.innerHTML = `<div class="col-span-full text-center py-10 text-gray-500">
+                    <i data-lucide="alert-circle" class="w-8 h-8 mx-auto mb-2"></i>
+                    <p>No states or union territories found matching "${searchTerm}".</p>
+                </div>`;
+                lucide.createIcons();
+                return;
+            }
+
+
+            filteredKeys.forEach(key => {
+                const state = window.indianStates[key];
+                const card = document.createElement('div');
+                card.className = 'card p-6 rounded-xl cursor-pointer hover:shadow-xl transition duration-300 transform hover:-translate-y-1 border-t-4 border-accent';
+                card.onclick = () => showPage('state-detail-page', key);
+                card.innerHTML = `
+                    <h3 class="text-xl font-bold text-primary mb-2">${state.name}</h3>
+                    <p class="text-gray-600 text-sm line-clamp-3">${state.description}</p>
+                    <button class="mt-4 text-xs font-semibold text-accent hover:underline">Explore Now</button>
+                `;
+                container.appendChild(card);
+            });
+        };
+
+        window.renderStateDetails = (stateKey) => {
+            const state = window.indianStates[stateKey];
+            const container = document.getElementById('state-detail-content');
+            if (!state) {
+                container.innerHTML = '<p class="text-red-500">State not found.</p>';
+                return;
+            }
+
+            let placesList = state.famousPlaces.map(p => `
+                <li class="mb-3 p-3 bg-gray-50 rounded-lg">
+                    <h4 class="font-semibold text-primary">${p.name}</h4>
+                    <p class="text-sm text-gray-700">${p.detail}</p>
+                </li>
+            `).join('');
+
+            container.innerHTML = `
+                <div class="mb-6">
+                    <h2 class="text-4xl font-extrabold text-primary">${state.name}</h2>
+                    <p class="text-lg text-gray-600 mt-2">${state.description}</p>
+                    <p class="mt-4 text-sm font-medium">Capital: <span class="text-accent">${state.capital}</span></p>
+                </div>
+
+                <div class="grid md:grid-cols-2 gap-8">
+                    <!-- Famous Places Section -->
+                    <div class="card p-6 rounded-xl">
+                        <h3 class="text-2xl font-bold border-b pb-2 text-accent mb-4">Famous Destinations</h3>
+                        <ul class="list-none p-0">${placesList}</ul>
+                    </div>
+
+                    <!-- Booking/Action Section -->
+                    <div class="card p-6 rounded-xl flex flex-col justify-between">
+                        <div>
+                            <h3 class="text-2xl font-bold border-b pb-2 text-accent mb-4">Plan Your Trip</h3>
+                            <p class="text-gray-700 mb-6">Ready to visit the land of ${state.name}? Book your travel and accommodation now.</p>
+                        </div>
+                        <div class="space-y-4">
+                            <a href="https://www.makemytrip.com/" target="_blank" class="w-full flex items-center justify-center btn-primary py-3 rounded-full font-semibold transition duration-300">
+                                <i data-lucide="plane" class="w-5 h-5 mr-2"></i> Book Flights & Hotels
+                            </a>
+                            <a href="https://www.irctc.co.in/" target="_blank" class="w-full flex items-center justify-center bg-gray-200 text-primary py-3 rounded-full font-semibold border border-primary hover:bg-gray-300 transition duration-300">
+                                <i data-lucide="train" class="w-5 h-5 mr-2"></i> Rail Bookings (IRCTC)
+                            </a>
+                        </div>
+                    </div>
+                </div>
+            `;
+            lucide.createIcons(); // Re-render icons
+        };
+
+        // --- AI Assistant Implementation (Gemini API) ---
+
+        const API_KEY = ""; // Leave as empty string for canvas environment
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${API_KEY}`;
+
+        // Utility to handle exponential backoff for API calls
+        async function fetchWithRetry(url, options, retries = 3) {
+            for (let i = 0; i < retries; i++) {
+                try {
+                    const response = await fetch(url, options);
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                    return response;
+                } catch (error) {
+                    if (i === retries - 1) {
+                        console.error("API call failed after all retries:", error);
+                        throw error;
+                    }
+                    const delay = Math.pow(2, i) * 1000;
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                }
+            }
+        }
+
+        window.callGeminiApi = async () => {
+            const prompt = document.getElementById('ai-prompt').value.trim();
+            const responseDiv = document.getElementById('ai-response');
+            const sendButton = document.getElementById('ai-send-btn');
+            const loadingIndicator = document.getElementById('ai-loading');
+
+            if (!prompt) return;
+            if (!responseDiv) {
+                console.error("Error: 'ai-response' element not found.");
+                return;
+            }
+
+            // Add user message to chat window
+            const userMessage = `<div class="flex justify-end mb-4"><div class="bg-primary text-white p-3 rounded-tl-xl rounded-tr-xl rounded-bl-xl max-w-lg">${prompt}</div></div>`;
+            responseDiv.innerHTML += userMessage;
+            responseDiv.scrollTop = responseDiv.scrollHeight;
+
+            document.getElementById('ai-prompt').value = '';
+            sendButton.disabled = true;
+            loadingIndicator.classList.remove('hidden');
+
+            const systemPrompt = "You are a friendly, expert Indian tourism assistant named TOUR MITRA AI. Provide concise, helpful, and insightful travel information about locations within India. Keep your responses focused on travel, history, or culture. Format long lists using markdown bullet points.";
+
+            const payload = {
+                contents: [{ parts: [{ text: prompt }] }],
+                tools: [{ "google_search": {} }],
+                systemInstruction: { parts: [{ text: systemPrompt }] },
+            };
+
+            const options = {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+            };
+
+            try {
+                const response = await fetchWithRetry(API_URL, options);
+                const result = await response.json();
+                const text = result.candidates?.[0]?.content?.parts?.[0]?.text || "Sorry, I couldn't find the information right now.";
+
+                // Add AI response to chat window
+                const aiMessage = `<div class="flex justify-start mb-4"><div class="bg-gray-200 text-gray-800 p-3 rounded-tl-xl rounded-tr-xl rounded-br-xl max-w-lg">${text}</div></div>`;
+                responseDiv.innerHTML += aiMessage;
+
+            } catch (error) {
+                const errorMessage = `<div class="flex justify-start mb-4"><div class="bg-red-100 text-red-800 p-3 rounded-xl max-w-lg">Error: Could not connect to the AI service. Please try again later.</div></div>`;
+                responseDiv.innerHTML += errorMessage;
+            } finally {
+                sendButton.disabled = false;
+                loadingIndicator.classList.add('hidden');
+                responseDiv.scrollTop = responseDiv.scrollHeight;
+            }
+        };
+
+
+        // --- Initialize the application after the DOM is ready ---
+        document.addEventListener('DOMContentLoaded', () => {
+            window.renderStateCards();
+            showPage('login-page'); // Start on the login page
+
+            // Manually bind the submit event for the AI assistant form
+            document.getElementById('ai-form').onsubmit = (e) => {
+                e.preventDefault();
+                window.callGeminiApi();
+            };
+        });
+    </script>
+
+
+    <!-- MAIN HEADER (Visible on all pages except Login) -->
+    <header id="main-header" class="hidden bg-primary shadow-lg sticky top-0 z-10">
+        <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div class="flex items-center justify-between h-16">
+                <div class="flex items-center">
+                    <div class="flex-shrink-0 text-3xl font-bold text-white tracking-widest cursor-pointer" onclick="showPage('dashboard-page')">TOUR MITRA</div>
+                </div>
+                <div class="flex">
+                    <nav class="flex space-x-4">
+                        <button class="nav-item text-white hover:text-accent px-3 py-2 text-sm font-medium transition duration-150" data-page-id="dashboard-page" onclick="showPage('dashboard-page')">
+                            <i data-lucide="map" class="w-4 h-4 inline mr-1"></i> States
+                        </button>
+                        <button class="nav-item text-white hover:text-accent px-3 py-2 text-sm font-medium transition duration-150" data-page-id="ai-assistant-page" onclick="showPage('ai-assistant-page')">
+                            <i data-lucide="bot" class="w-4 h-4 inline mr-1"></i> AI Assistant
+                        </button>
+                        <button class="nav-item text-white hover:text-accent px-3 py-2 text-sm font-medium transition duration-150" data-page-id="solo-community-page" onclick="showPage('solo-community-page')">
+                            <i data-lucide="users" class="w-4 h-4 inline mr-1"></i> Solo Community
+                        </button>
+                        <button class="nav-item text-white hover:text-accent px-3 py-2 text-sm font-medium transition duration-150" data-page-id="local-gems-page" onclick="showPage('local-gems-page')">
+                            <i data-lucide="compass" class="w-4 h-4 inline mr-1"></i> Live Like a Local
+                        </button>
+                    </nav>
+                </div>
+                <button class="bg-accent text-primary px-4 py-2 rounded-full text-sm font-semibold hover:bg-amber-600 transition duration-300" onclick="showPage('login-page')">
+                    <i data-lucide="log-out" class="w-4 h-4 inline mr-1"></i> Log Out
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <!-- PAGE CONTAINER -->
+    <main class="flex-grow">
+
+        <!-- 1. LOGIN/SIGNUP PAGE -->
+        <div id="login-page" class="page flex items-center justify-center h-full min-h-screen bg-gray-100 p-4">
+            <div class="card w-full max-w-md p-8 rounded-2xl text-center">
+                <div class="text-4xl font-extrabold text-primary tracking-widest mb-2">TOUR MITRA</div>
+                <p class="text-gray-500 mb-8">Your trusted guide to Indian tourism.</p>
+
+                <h2 class="text-2xl font-bold text-gray-700 mb-6">Welcome Traveler</h2>
+
+                <form id="login-form">
+                    <input type="email" placeholder="Email Address" required class="w-full p-3 mb-4 border border-gray-300 rounded-lg focus:ring-accent focus:border-accent">
+                    <input type="password" placeholder="Password" required class="w-full p-3 mb-6 border border-gray-300 rounded-lg focus:ring-accent focus:border-accent">
+                    <button type="button" onclick="showPage('dashboard-page')" class="btn-primary w-full py-3 rounded-xl font-semibold text-lg mb-4">
+                        <i data-lucide="log-in" class="w-5 h-5 inline mr-2"></i> Log In
+                    </button>
+                </form>
+
+                <p class="text-sm text-gray-600">Don't have an account?
+                    <button type="button" onclick="showPage('dashboard-page')" class="text-primary font-semibold hover:underline">Sign Up</button>
+                </p>
+                <p class="mt-4 text-xs text-gray-400">
+                    <i data-lucide="alert-triangle" class="w-3 h-3 inline mr-1"></i> Note: Clicking 'Log In' or 'Sign Up' currently proceeds to the dashboard via anonymous authentication.
+                </p>
+            </div>
+        </div>
+
+        <!-- 2. DASHBOARD / STATES OF INDIA PAGE (Updated with Search) -->
+        <div id="dashboard-page" class="page hidden page-content max-w-7xl mx-auto">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-primary border-b-4 border-accent pb-3 mb-8">Explore the States of India</h1>
+            <p class="text-lg text-gray-600 mb-6">Discover rich culture, history, and incredible destinations across the country.</p>
+
+            <!-- Search Bar added here -->
+            <div class="mb-8 relative">
+                <input type="text" id="state-search-input" onkeyup="searchStates()" placeholder="Search for a State or Union Territory..." class="w-full p-3 pl-10 border border-gray-300 rounded-xl focus:ring-accent focus:border-accent shadow-md">
+                <i data-lucide="search" class="w-5 h-5 text-gray-400 absolute left-3 top-1/2 transform -translate-y-1/2"></i>
+            </div>
+            <!-- End Search Bar -->
+
+            <div id="states-container" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
+                <!-- State Cards rendered by renderStateCards() JS function -->
+            </div>
+        </div>
+
+        <!-- 3. STATE DETAIL PAGE (Links from Dashboard) -->
+        <div id="state-detail-page" class="page hidden page-content max-w-7xl mx-auto">
+            <button class="text-primary hover:text-accent font-medium mb-6 flex items-center" onclick="showPage('dashboard-page')">
+                <i data-lucide="arrow-left" class="w-4 h-4 mr-2"></i> Back to All States
+            </button>
+            <div id="state-detail-content">
+                <!-- State specific details rendered by renderStateDetails() JS function -->
+            </div>
+        </div>
+
+        <!-- 4. AI ASSISTANT PAGE -->
+        <div id="ai-assistant-page" class="page hidden page-content max-w-5xl mx-auto">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-primary border-b-4 border-accent pb-3 mb-8">TOUR MITRA AI: Your Travel Companion</h1>
+            <p class="text-lg text-gray-600 mb-8">Ask any travel-related question about India and get instant, grounded insights.</p>
+
+            <div class="card p-6 rounded-2xl flex flex-col h-[75vh]">
+                <!-- Chat Window: ID changed to ai-response to match JavaScript usage -->
+                <div id="ai-response" class="flex-grow p-4 mb-4 rounded-lg bg-gray-50 border border-gray-200">
+                    <div class="flex justify-start mb-4">
+                        <div class="bg-gray-200 text-gray-800 p-3 rounded-tl-xl rounded-tr-xl rounded-br-xl max-w-lg">
+                            Hello! I am TOUR MITRA AI, ready to assist your journey across India. Where are you planning to go or what would you like to know today?
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Input Form -->
+                <form id="ai-form" class="flex">
+                    <input type="text" id="ai-prompt" placeholder="Ask about places, routes, or local tips..." class="flex-grow p-3 border border-gray-300 rounded-l-xl focus:ring-primary focus:border-primary" required>
+                    <button type="submit" id="ai-send-btn" class="btn-primary px-6 rounded-r-xl font-semibold flex items-center">
+                        <i data-lucide="send" class="w-5 h-5"></i>
+                    </button>
+                </form>
+                <div id="ai-loading" class="hidden text-center mt-2 text-sm text-accent font-medium flex items-center justify-center">
+                    <i data-lucide="loader-2" class="w-4 h-4 animate-spin mr-2"></i> Thinking...
+                </div>
+            </div>
+        </div>
+
+        <!-- 5. SOLO TRAVELER COMMUNITY PAGE -->
+        <div id="solo-community-page" class="page hidden page-content max-w-4xl mx-auto">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-primary border-b-4 border-accent pb-3 mb-8">Solo Traveler Community Hub</h1>
+            <p class="text-lg text-gray-600 mb-8">Connect with other solo travelers, share stories, safety tips, and itineraries.</p>
+
+            <div class="grid md:grid-cols-3 gap-6">
+                <!-- Post Creation Section -->
+                <div class="md:col-span-1 card p-6 rounded-2xl h-fit sticky top-20">
+                    <h2 class="text-xl font-bold text-accent mb-4 border-b pb-2">Share Your Journey</h2>
+                    <form onsubmit="submitPost(event)">
+                        <input type="text" id="post-title" placeholder="Post Title (e.g., Solo trip to Ladakh)" required class="w-full p-2 mb-3 border border-gray-300 rounded-lg">
+                        <textarea id="post-content" rows="4" placeholder="Share your experience, tips, or ask a question..." required class="w-full p-2 mb-4 border border-gray-300 rounded-lg"></textarea>
+                        <button type="submit" class="btn-primary w-full py-2 rounded-lg font-semibold flex items-center justify-center">
+                            <i data-lucide="message-square-plus" class="w-5 h-5 inline mr-2"></i> Post to Community
+                        </button>
+                    </form>
+                    <p class="text-xs text-gray-500 mt-3">Your ID: <span class="font-mono text-primary">${userId.substring(0, 8)}...</span></p>
+                </div>
+
+                <!-- Posts Feed Section (Initial Static Posts Added Here) -->
+                <div class="md:col-span-2">
+                    <h2 class="text-xl font-bold text-primary mb-4 border-b pb-2">Latest Adventures</h2>
+                    <div id="community-posts-container">
+                        <!-- Static Post 1: Overwritten by live data once loaded, but gives initial content -->
+                        <div class="card p-4 rounded-xl mb-4 border-l-4 border-accent">
+                            <div class="flex items-center mb-2">
+                                <div class="text-lg font-semibold text-primary">Must-do in Hampi: Sunrise Spot!</div>
+                                <div class="ml-auto text-xs text-gray-500">2 days ago</div>
+                            </div>
+                            <p class="text-sm text-gray-700 mb-2">Just finished my solo trip to Hampi. Forget the main viewpoint—the best sunrise is from the Matanga Hill. Takes about 30 minutes to climb, but the view of the Vijayanagara ruins at dawn is pure magic. Highly recommend carrying water and a torch!</p>
+                            <p class="text-xs font-medium text-gray-600">Posted by: SoloWanderer (ID: 9a6e12c4...)</p>
+                        </div>
+                        <!-- Static Post 2 -->
+                        <div class="card p-4 rounded-xl mb-4 border-l-4 border-accent">
+                            <div class="flex items-center mb-2">
+                                <div class="text-lg font-semibold text-primary">Safety Tips for Women in North India</div>
+                                <div class="ml-auto text-xs text-gray-500">5 days ago</div>
+                            </div>
+                            <p class="text-sm text-gray-700 mb-2">I traveled through Himachal Pradesh solo. General advice: book accommodations with good reviews, always share your live location with a friend, and use only pre-booked cabs at night. Felt very safe overall, the locals are incredibly helpful!</p>
+                            <p class="text-xs font-medium text-gray-600">Posted by: Backpacker_Girl (ID: f7b3d0a1...)</p>
+                        </div>
+                        <!-- NEW STATIC POST 3: Trekking -->
+                        <div class="card p-4 rounded-xl mb-4 border-l-4 border-accent">
+                            <div class="flex items-center mb-2">
+                                <div class="text-lg font-semibold text-primary">Kedarkantha Trek Budget Breakdown</div>
+                                <div class="ml-auto text-xs text-gray-500">1 week ago</div>
+                            </div>
+                            <p class="text-sm text-gray-700 mb-2">Successfully completed the Kedarkantha winter trek solo! Managed to keep the whole trip (Delhi to Delhi, 6 days) under ₹10,000, excluding gear purchase. Used local buses from Dehradun to Sankri. Local guides are available easily there!</p>
+                            <p class="text-xs font-medium text-gray-600">Posted by: Mountain_Man (ID: a1b2c3d4...)</p>
+                        </div>
+                        <!-- NEW STATIC POST 4: Food -->
+                        <div class="card p-4 rounded-xl mb-4 border-l-4 border-accent">
+                            <div class="flex items-center mb-2">
+                                <div class="text-lg font-semibold text-primary">Best Biryani in Hyderabad for Solo Diners</div>
+                                <div class="ml-auto text-xs text-gray-500">10 days ago</div>
+                            </div>
+                            <p class="text-sm text-gray-700 mb-2">Hyderabad foodies, where's the best spot for a traveler dining alone? I want the authentic experience, not just the tourist traps! I'm staying near Charminar, but willing to travel for the real deal. Any local recommendations?</p>
+                            <p class="text-xs font-medium text-gray-600">Posted by: Foodie_Explorer (ID: c5d6e7f8...)</p>
+                        </div>
+                        <!-- Live posts will be rendered here by renderCommunityPosts() JS function (real-time data if Firebase is active) -->
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 6. LIVE LIKE A LOCAL PAGE (More Static Gems Added) -->
+        <div id="local-gems-page" class="page hidden page-content max-w-7xl mx-auto">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-primary border-b-4 border-accent pb-3 mb-8">Live Like A Local: Hidden Gems</h1>
+            <p class="text-lg text-gray-600 mb-10">Local residents share their insider knowledge—the best street food, non-touristy spots, and true cultural experiences.</p>
+
+            <div class="grid md:grid-cols-3 gap-6">
+                <!-- Example Local Gem Card 1 (Original) -->
+                <div class="card p-6 rounded-xl border-b-4 border-primary">
+                    <h3 class="text-xl font-bold text-primary mb-2 flex items-center">
+                        <i data-lucide="pin" class="w-5 h-5 mr-2 text-accent"></i> Hidden Spice Market
+                    </h3>
+                    <p class="text-sm font-semibold text-gray-500 mb-3">Location: Old Delhi, near Fatehpuri Masjid</p>
+                    <p class="text-gray-700 mb-3">
+                        "Skip the main bazaars and head deep into the lanes. My family has bought spices here for three generations. Try the Kashmiri saffron vendor tucked behind the saree shop!"
+                    </p>
+                    <p class="text-xs font-medium text-right text-accent">— Shared by Rajesh K.</p>
+                </div>
+
+                <!-- Example Local Gem Card 2 (Original) -->
+                <div class="card p-6 rounded-xl border-b-4 border-primary">
+                    <h3 class="text-xl font-bold text-primary mb-2 flex items-center">
+                        <i data-lucide="pin" class="w-5 h-5 mr-2 text-accent"></i> Secret Sunset Point
+                    </h3>
+                    <p class="text-sm font-semibold text-gray-500 mb-3">Location: Varkala, Kerala, North Cliff end</p>
+                    <p class="text-gray-700 mb-3">
+                        "Don't stop at the crowded lighthouse. Walk north past the last shack for about 10 minutes. The cliff edge there is quiet, perfect for meditation, and has the best view."
+                    </p>
+                    <p class="text-xs font-medium text-right text-accent">— Shared by Anjana S.</p>
+                </div>
+
+                <!-- Example Local Gem Card 3 (New Addition) -->
+                <div class="card p-6 rounded-xl border-b-4 border-primary">
+                    <h3 class="text-xl font-bold text-primary mb-2 flex items-center">
+                        <i data-lucide="pin" class="w-5 h-5 mr-2 text-accent"></i> Best Misal Pav in Pune
+                    </h3>
+                    <p class="text-sm font-semibold text-gray-500 mb-3">Location: Katak Kirr, near Viman Nagar</p>
+                    <p class="text-gray-700 mb-3">
+                        "If you're in Pune, you *must* try the Misal Pav here. It's a tiny, old-school spot, famous only among locals. Go early, as they sell out fast! Order it 'less spicy' if you can't handle the heat."
+                    </p>
+                    <p class="text-xs font-medium text-right text-accent">— Shared by Aditya M.</p>
+                </div>
+
+                 <!-- Example Local Gem Card 4 (New Addition) -->
+                <div class="card p-6 rounded-xl border-b-4 border-primary">
+                    <h3 class="text-xl font-bold text-primary mb-2 flex items-center">
+                        <i data-lucide="pin" class="w-5 h-5 mr-2 text-accent"></i> Pre-Independence Bookstore
+                    </h3>
+                    <p class="text-sm font-semibold text-gray-500 mb-3">Location: College Street, Kolkata (near Presidency)</p>
+                    <p class="text-gray-700 mb-3">
+                        "The main book market is well-known, but find the small yellow building on a side lane. It's a second-hand bookstore run by an elderly couple—a true literary goldmine and a piece of history."
+                    </p>
+                    <p class="text-xs font-medium text-right text-accent">— Shared by Sohini D.</p>
+                </div>
+
+                <!-- Call to Action Card -->
+                <div class="card p-6 rounded-xl bg-primary text-white flex flex-col justify-center items-center text-center col-span-1 md:col-span-1">
+                    <i data-lucide="handshake" class="w-12 h-12 mb-4 text-accent"></i>
+                    <h3 class="text-2xl font-bold mb-2">Become a Local Mitra</h3>
+                    <p class="text-sm mb-4">Are you a resident with insider knowledge? Help travelers experience the authentic side of your city!</p>
+                    <button class="bg-accent text-primary px-4 py-2 rounded-full font-semibold hover:bg-amber-600 transition duration-300">
+                        Share Your Tip
+                    </button>
+                </div>
+
+            </div>
+
+        </div>
+
+    </main>
+
+    <!-- MAIN FOOTER (Visible on all pages except Login) -->
+    <footer id="main-footer" class="hidden bg-primary text-white mt-8">
+        <div class="max-w-7xl mx-auto py-6 px-4 sm:px-6 lg:px-8 text-center text-sm">
+            &copy; 2025 TOUR MITRA. All rights reserved. | Designed for the modern traveler.
+        </div>
+    </footer>
+
+    <script>
+        // Initialize lucide icons on load (and after dynamic rendering)
+        window.onload = () => {
+            lucide.createIcons();
+        };
+    </script>
+</body>
+</html>
+
+
+
